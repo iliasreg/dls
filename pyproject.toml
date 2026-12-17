@@ -4,18 +4,35 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dls"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Terminal browser for scientific data files (NetCDF, HDF5, Parquet)"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
-dependencies = ["textual>=0.80", "h5py", "netCDF4", "pyarrow", "numpy"]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "ilias" }]
+keywords = ["netcdf", "hdf5", "parquet", "tui", "terminal", "scientific-data"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Utilities",
+]
+dependencies = ["textual>=8", "h5py", "netCDF4", "pyarrow", "numpy"]
+
+[project.urls]
+Homepage = "https://github.com/iliasreg/dls"
+Issues = "https://github.com/iliasreg/dls/issues"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "build", "twine"]
 
 [project.scripts]
 dls = "dls.cli:main"
+
+[tool.hatch.version]
+path = "src/dls/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dls"]
