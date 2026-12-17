@@ -1,19 +1,46 @@
 # dls
 
-Data list: a small terminal UI to read and inspect scientific data files.
+[![CI](https://github.com/iliasreg/dls/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iliasreg/dls/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/datals)](https://pypi.org/project/datals/)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+[![License: MIT](https://img.shields.io/github/license/iliasreg/dls)](LICENSE)
 
-Supported: NetCDF, HDF5, Parquet.
+A terminal browser for scientific data files. Open a NetCDF, HDF5 or Parquet file, walk its groups and variables, read attributes, get statistics and page through the values, without writing a script. Files are read-only and read lazily, so large ones open fast.
 
-    pip install datals          # the command it installs is still `dls`
-    pip install git+https://github.com/iliasreg/dls
-    dls file.nc
+![Variable statistics](docs/stats.png)
 
-Keys: arrows/enter to browse the tree, `s` stats of the selected variable, `v` table view of it, or of the whole table when you press it on a Parquet file name (arrows, page keys and nano keys scroll; `[` `]` step the leading dimension of N-D data, `d` switches which one; esc closes), `f` jump to a variable by name (enter: next match, esc: close), `ctrl+s` list the data files in the same folder (enter opens one, `ctrl+s` or esc closes), `m` file metadata on its own screen (arrows, page up/down to scroll, `ctrl+f` to search the text, `m` or esc to close), `q` quit. Also in the command palette (`ctrl+p`).
+## Install
 
-Shows groups, variables, dimensions, dtypes, attributes and a small data preview. Read-only.
+```
+pip install datals
+```
 
-Large files: the tree loads group by group as you expand it, and stats stream through the data in chunks. Percentiles are exact up to 1M values, approximate from an even subsample beyond that (the table says so).
+The project is called `datals` on PyPI; the command it installs is `dls`. To keep it out of your environments, use `pipx install datals` or `uv tool install datals`.
 
-The metadata screen shows keys in cyan. `enter` on a variable focuses the detail pane, where the arrow keys scroll; esc goes back to the tree.
+## Use
 
-Fast navigation, nano style, on whichever pane has focus (tree, detail, metadata screen, folder list): `ctrl+y` / `ctrl+up` page up, `ctrl+v` / `ctrl+down` page down, `ctrl+home` / `alt+\` top, `ctrl+end` / `alt+/` bottom. Some terminals (Windows Terminal) take `ctrl+v` for paste, so `ctrl+down` is the fallback.
+```
+dls file.nc
+```
+
+Supported extensions: `.nc` `.nc4` `.cdf` (NetCDF), `.h5` `.hdf5` `.hdf` `.he5` (HDF5, not HDF4), `.parquet` `.pq`.
+
+The tree on the left lists groups, variables and columns with their dtype and shape. The pane on the right shows the selected item's attributes and its first values. The footer lists the keys that apply, and `ctrl+p` opens the command palette.
+
+![Table view of a variable](docs/table.png)
+
+## Development
+
+```
+git clone https://github.com/iliasreg/dls
+cd dls
+pip install -e ".[dev]"
+pytest
+pre-commit run --all-files
+```
+
+`docs/make_screenshots.py` rebuilds the screenshots from synthetic data.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
