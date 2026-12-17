@@ -7,7 +7,7 @@ Supported: NetCDF, HDF5, Parquet.
     pip install -e .
     dls file.nc
 
-Keys: arrows/enter to browse the tree, `s` stats of the selected variable, `f` jump to a variable by name (enter: next match, esc: close), `ctrl+s` list the data files in the same folder (enter opens one, `ctrl+s` or esc closes), `m` file metadata on its own screen (arrows, page up/down to scroll, `ctrl+f` to search the text, `m` or esc to close), `q` quit. Also in the command palette (`ctrl+p`).
+Keys: arrows/enter to browse the tree, `s` stats of the selected variable, `v` table view of it, or of the whole table when you press it on a Parquet file name (arrows, page keys and nano keys scroll; `[` `]` step the leading dimension of N-D data, `d` switches which one; esc closes), `f` jump to a variable by name (enter: next match, esc: close), `ctrl+s` list the data files in the same folder (enter opens one, `ctrl+s` or esc closes), `m` file metadata on its own screen (arrows, page up/down to scroll, `ctrl+f` to search the text, `m` or esc to close), `q` quit. Also in the command palette (`ctrl+p`).
 
 Shows groups, variables, dimensions, dtypes, attributes and a small data preview. Read-only.
 

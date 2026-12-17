@@ -21,6 +21,7 @@ class Node:
     children_fn: Callable[[], list["Node"]] | None = None
     preview_fn: Callable[[], str] | None = None
     chunks_fn: Callable[[], Iterator[np.ndarray]] | None = None
+    array_fn: Callable[[], object] | None = None  # array-like: .shape and numpy-style slicing
     _children: list["Node"] | None = None
     _attrs: dict | None = None
 
@@ -83,6 +84,7 @@ def read_netcdf(path: Path) -> Node:
                         attrs_fn=lambda v=v: {k: v.getncattr(k) for k in v.ncattrs()},
                         preview_fn=lambda v=v: _fmt(_head(v)),
                         chunks_fn=lambda v=v: _slab_chunks(v),
+                        array_fn=lambda v=v: v,
                     )
                 )
             out += [group(sub, n) for n, sub in g.groups.items()]
@@ -113,6 +115,7 @@ def read_hdf5(path: Path) -> Node:
                 attrs_fn=lambda: dict(obj.attrs),
                 preview_fn=lambda: _fmt(_head(obj)),
                 chunks_fn=lambda: _slab_chunks(obj),
+                array_fn=lambda: obj,
             )
         return Node(
             name,
@@ -122,6 +125,75 @@ def read_hdf5(path: Path) -> Node:
         )
 
     return build(f, path.name)
+
+
+class ColumnArray:
+    """A parquet column with numpy-style slicing; reads only the row groups a slice touches."""
+
+    def __init__(self, pf, name: str):
+        self.pf, self.name = pf, name
+        md = pf.metadata
+        self.shape = (md.num_rows,)
+        self.ndim = 1
+        self._starts = np.cumsum([0] + [md.row_group(i).num_rows for i in range(md.num_row_groups)])
+        self._cache: tuple[int, np.ndarray] | None = None
+
+    def _group(self, i: int) -> np.ndarray:
+        if self._cache is None or self._cache[0] != i:
+            col = self.pf.read_row_group(i, columns=[self.name]).column(0)
+            self._cache = (i, col.to_numpy())
+        return self._cache[1]
+
+    def __getitem__(self, key):
+        if isinstance(key, tuple):
+            (key,) = key
+        if not isinstance(key, slice):
+            key = slice(int(key), int(key) + 1)
+        start, stop, _ = key.indices(self.shape[0])
+        parts = []
+        for i in range(len(self._starts) - 1):
+            lo, hi = self._starts[i], self._starts[i + 1]
+            if hi <= start or lo >= stop:
+                continue
+            parts.append(self._group(i)[max(start, lo) - lo : min(stop, hi) - lo])
+        return np.concatenate(parts) if parts else np.array([])
+
+
+class ParquetTable:
+    """The whole parquet file as rows x columns; reads only the row groups and columns a slice touches."""
+
+    def __init__(self, pf):
+        self.pf = pf
+        md = pf.metadata
+        self.col_names = [f.name for f in pf.schema_arrow]
+        self.shape = (md.num_rows, len(self.col_names))
+        self.ndim = 2
+        self._starts = np.cumsum([0] + [md.row_group(i).num_rows for i in range(md.num_row_groups)])
+        self._cache: tuple | None = None
+
+    def _group(self, i: int, names: tuple[str, ...]):
+        if self._cache is None or self._cache[:2] != (i, names):
+            self._cache = (i, names, self.pf.read_row_group(i, columns=list(names)))
+        return self._cache[2]
+
+    def __getitem__(self, key):
+        rows, cols = key
+        r0, r1, _ = rows.indices(self.shape[0])
+        c0, c1, _ = cols.indices(self.shape[1])
+        names = tuple(self.col_names[c0:c1])
+        out = np.empty((max(r1 - r0, 0), len(names)), dtype=object)
+        for i in range(len(self._starts) - 1):
+            lo, hi = self._starts[i], self._starts[i + 1]
+            if hi <= r0 or lo >= r1:
+                continue
+            a, b = max(r0, lo), min(r1, hi)
+            tbl = self._group(i, names)
+            for j in range(len(names)):
+                # to_pylist keeps nulls as None; to_numpy would turn them into NaN
+                vals = tbl.column(j).slice(a - lo, b - a).to_pylist()
+                for k, v in enumerate(vals):
+                    out[a - r0 + k, j] = v
+        return out
 
 
 def read_parquet(path: Path) -> Node:
@@ -144,6 +216,7 @@ def read_parquet(path: Path) -> Node:
                     map(str, next(pf.iter_batches(batch_size=PREVIEW, columns=[n])).column(0).to_pylist())
                 ),
                 chunks_fn=lambda n=f.name: batches(n),
+                array_fn=lambda n=f.name: ColumnArray(pf, n),
             )
             for f in pf.schema_arrow
         ]
@@ -156,6 +229,7 @@ def read_parquet(path: Path) -> Node:
             k.decode(): v.decode(errors="replace")[:200] for k, v in (md.metadata or {}).items()
         },
         children_fn=children,
+        array_fn=lambda: ParquetTable(pf),
     )
 
 
