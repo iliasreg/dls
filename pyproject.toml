@@ -30,6 +30,7 @@ dev = ["pytest", "build", "twine"]
 
 [project.scripts]
 dls = "dls.cli:main"
+datals = "dls.cli:main"
 
 [tool.hatch.version]
 path = "src/dls/__init__.py"
