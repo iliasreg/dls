@@ -15,6 +15,7 @@ from .nav import NAV_BINDINGS, NavMixin
 from .readers import Node, read
 from .search import find
 from .stats import compute, format_table
+from .view import ArrayView
 
 
 def describe(node: Node) -> str:
@@ -166,6 +167,58 @@ class MetadataScreen(NavMixin, Screen):
         self.query_one("#mscroll").scroll_to(y=max(0, y - 3), animate=False)
 
 
+class DataScreen(NavMixin, Screen):
+    """Table view of one variable. Leading dimensions of N-D data are stepped with [ and ]."""
+
+    BINDINGS = [
+        Binding("escape", "back", "Close"),
+        Binding("v", "back", "Close"),
+        Binding("[", "step(-1)", "Prev slice"),
+        Binding("]", "step(1)", "Next slice"),
+        Binding("d", "cycle", "Switch dim"),
+        *NAV_BINDINGS,
+    ]
+    CSS = "#dtitle { height: 1; padding: 0 1; }"
+
+    def __init__(self, node: Node):
+        super().__init__()
+        self.node = node
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static("", id="dtitle", markup=False)
+        yield ArrayView(self.node.array_fn(), self.node.info.get("dims"))
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.sub_title = self.node.name
+        self.query_one(ArrayView).focus()
+        self._title()
+
+    def _title(self) -> None:
+        view = self.query_one(ArrayView)
+        dtype = self.node.info.get("dtype", "")
+        self.query_one("#dtitle", Static).update(f"{self.node.name}  {dtype}  {view.slice_label()}")
+
+    def check_action(self, action: str, parameters) -> bool | None:
+        if action in {"step", "cycle"}:
+            view = self.query_one(ArrayView)
+            if not view.lead or (action == "cycle" and len(view.lead) < 2):
+                return False
+        return True
+
+    def action_back(self) -> None:
+        self.dismiss()
+
+    def action_step(self, delta: int) -> None:
+        self.query_one(ArrayView).step(delta)
+        self._title()
+
+    def action_cycle(self) -> None:
+        self.query_one(ArrayView).cycle()
+        self._title()
+
+
 class DlsApp(NavMixin, App):
     BINDINGS = [
         ("q", "quit", "Quit"),
@@ -173,6 +226,7 @@ class DlsApp(NavMixin, App):
         ("ctrl+s", "folder", "Folder files"),
         ("f", "find", "Find variable"),
         ("m", "metadata", "File metadata"),
+        ("v", "view", "View data"),
         Binding("escape", "close_find", "Close"),
         Binding("escape", "back_to_tree", "Back to tree"),
         *NAV_BINDINGS,
@@ -216,6 +270,7 @@ class DlsApp(NavMixin, App):
     def get_system_commands(self, screen):
         yield from super().get_system_commands(screen)
         yield SystemCommand("Folder files", "List data files next to the opened one", self.action_folder)
+        yield SystemCommand("View data", "Table view of the selected variable", self.action_view)
         yield SystemCommand("File metadata", "Path, size and global attributes", self.action_metadata)
         yield SystemCommand("Find variable", "Jump to a variable by name", self.action_find)
         yield SystemCommand("Stats", "Statistics of the selected variable", self.action_stats)
@@ -239,6 +294,7 @@ class DlsApp(NavMixin, App):
 
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted) -> None:
         self._current = event.node.data
+        self.refresh_bindings()
         if self._current is self.root_node:
             self._show_summary()
         elif self._current is not None:
@@ -274,6 +330,14 @@ class DlsApp(NavMixin, App):
             text = f"stats unavailable: {e}"
         if node is self._current:  # user may have moved on
             self.call_from_thread(self._show, f"stats: {node.name}\n\n{text}")
+
+    def action_view(self) -> None:
+        node = self._current
+        if node is None or node.array_fn is None:
+            self._show("Select a variable, then press v.")
+            return
+        if not isinstance(self.screen, DataScreen):
+            self.push_screen(DataScreen(node))
 
     def action_metadata(self) -> None:
         if not isinstance(self.screen, MetadataScreen):
@@ -326,13 +390,16 @@ class DlsApp(NavMixin, App):
         # while the find box is open the footer offers only esc
         if action.startswith("nav"):
             return True
-        if isinstance(self.screen, MetadataScreen):
-            return False  # the metadata screen shows only its own keys
+        if isinstance(self.screen, (MetadataScreen, DataScreen)):
+            return False  # these screens show only their own keys
+        if action == "view":
+            node = self._current
+            return bool(node and node.array_fn and not self._finding)
         if action == "close_find":
             return self._finding
         if action == "back_to_tree":
             return not self._finding and self.query_one("#detailbox").has_focus
-        if self._finding and action in {"quit", "stats", "folder", "find", "metadata"}:
+        if self._finding and action in {"quit", "stats", "folder", "find", "metadata", "view"}:
             return False
         return True
 
