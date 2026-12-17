@@ -4,6 +4,7 @@ Data list: a small terminal UI to read and inspect scientific data files.
 
 Supported: NetCDF, HDF5, Parquet.
 
+    pip install datals          # the command it installs is still `dls`
     pip install git+https://github.com/iliasreg/dls
     dls file.nc
 

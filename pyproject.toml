@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "dls"
+name = "datals"
 dynamic = ["version"]
 description = "Terminal browser for scientific data files (NetCDF, HDF5, Parquet)"
 readme = "README.md"
