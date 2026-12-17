@@ -14,4 +14,4 @@ def main() -> None:
         sys.exit(f"dls: {e}")
     from .app import DlsApp
 
-    DlsApp(root).run()
+    DlsApp(root, args.file).run()
