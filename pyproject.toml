@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dls"
+version = "0.1.0"
+description = "Terminal browser for scientific data files (NetCDF, HDF5, Parquet)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["textual>=0.80", "h5py", "netCDF4", "pyarrow", "numpy"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+dls = "dls.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dls"]
