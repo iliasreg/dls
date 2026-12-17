@@ -22,10 +22,9 @@ def compute(node: Node) -> dict:
     seen = 0
     stride = 1
     for chunk in node.chunks_fn():
-        a = np.ma.filled(np.ma.asarray(chunk).astype("float64", copy=False), np.nan) if _numeric(chunk) else None
-        if a is None:
+        if not _numeric(chunk):
             raise ValueError(f"non-numeric data ({chunk.dtype})")
-        a = a.ravel()
+        a = np.ma.filled(np.ma.asarray(chunk).astype("float64", copy=False), np.nan).ravel()
         good = a[np.isfinite(a)]
         nans += a.size - good.size
         if good.size:
