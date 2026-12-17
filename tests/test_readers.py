@@ -57,3 +57,10 @@ def test_cli_version(capsys):
     except SystemExit as e:
         assert e.code == 0
     assert capsys.readouterr().out.strip() == f"dls {__version__}"
+
+
+def test_both_commands_point_to_the_same_entry():
+    from importlib.metadata import entry_points
+
+    scripts = {e.name: e.value for e in entry_points(group="console_scripts") if e.name in {"dls", "datals"}}
+    assert scripts == {"dls": "dls.cli:main", "datals": "dls.cli:main"}
