@@ -1,11 +1,13 @@
 import argparse
 import sys
 
+from . import __version__
 from .readers import read
 
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="dls", description="Browse scientific data files.")
+    p.add_argument("--version", action="version", version=f"dls {__version__}")
     p.add_argument("file")
     args = p.parse_args()
     try:

@@ -43,3 +43,17 @@ def test_parquet(tmp_path):
 def test_unsupported(tmp_path):
     with pytest.raises(ValueError):
         read(tmp_path / "a.txt")
+
+
+def test_cli_version(capsys):
+    import sys
+
+    from dls import __version__
+    from dls.cli import main
+
+    sys.argv = ["dls", "--version"]
+    try:
+        main()
+    except SystemExit as e:
+        assert e.code == 0
+    assert capsys.readouterr().out.strip() == f"dls {__version__}"
