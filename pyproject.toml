@@ -19,3 +19,9 @@ dls = "dls.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dls"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]

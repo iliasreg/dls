@@ -152,7 +152,9 @@ def read_parquet(path: Path) -> Node:
         path.name,
         "group",
         {"rows": md.num_rows, "row_groups": md.num_row_groups},
-        attrs_fn=lambda: {k.decode(): v.decode(errors="replace")[:200] for k, v in (md.metadata or {}).items()},
+        attrs_fn=lambda: {
+            k.decode(): v.decode(errors="replace")[:200] for k, v in (md.metadata or {}).items()
+        },
         children_fn=children,
     )
 
