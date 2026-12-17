@@ -56,7 +56,8 @@ def test_cube_slices_and_masks(tmp_path):
 
 def test_one_d_parquet_is_lazy(tmp_path):
     p = tmp_path / "a.parquet"
-    pq.write_table(pa.table({"a": np.arange(1000), "s": [f"r{i}" for i in range(1000)]}), p, row_group_size=300)
+    table = pa.table({"a": np.arange(1000), "s": [f"r{i}" for i in range(1000)]})
+    pq.write_table(table, p, row_group_size=300)
     root = read(p)
     arr = root.children[0].array_fn()
     assert list(arr[295:305]) == list(range(295, 305))  # spans two row groups

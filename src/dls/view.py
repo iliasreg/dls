@@ -42,7 +42,8 @@ class ArrayView(ScrollView, can_focus=True):
         self.col_names = getattr(array, "col_names", None)  # header labels, e.g. parquet columns
         self.ndim = len(array.shape)
         shape = tuple(array.shape)
-        self.dims = tuple(dims) if dims and len(dims) == self.ndim else tuple(f"dim{i}" for i in range(self.ndim))
+        named = dims and len(dims) == self.ndim
+        self.dims = tuple(dims) if named else tuple(f"dim{i}" for i in range(self.ndim))
         self.nrows = shape[-2] if self.ndim >= 2 else (shape[0] if self.ndim == 1 else 1)
         self.ncols = shape[-1] if self.ndim >= 2 else 1
         self.lead_shape = shape[:-2] if self.ndim > 2 else ()
