@@ -32,7 +32,7 @@ def test_table_key(tmp_path):
     async def go():
         app = DlsApp(read(p))
         async with app.run_test() as pilot:
-            await pilot.press("down", "t")
+            await pilot.press("down", "s")
             await app.workers.wait_for_complete()
             await pilot.pause()
             text = str(app.query_one("#detail").render())

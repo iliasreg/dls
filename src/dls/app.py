@@ -2,14 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.text import Text
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
-from textual.containers import Horizontal
-from textual.screen import ModalScreen
+from textual.containers import Horizontal, VerticalScroll
+from textual.screen import ModalScreen, Screen
 from textual.widgets import Footer, Header, Input, OptionList, Static, Tree
 from textual.widgets.option_list import Option
 
-from .files import human, siblings
+from .files import count_nodes, human, metadata, siblings, summary
+from .nav import NAV_BINDINGS, NavMixin
 from .readers import Node, read
 from .search import find
 from .stats import compute, format_table
@@ -29,10 +31,14 @@ def describe(node: Node) -> str:
     return "\n".join(lines)
 
 
-class FolderScreen(ModalScreen):
+class FolderScreen(NavMixin, ModalScreen):
     """Supported files in the opened file's folder. enter opens one, ctrl+s closes."""
 
-    BINDINGS = [("ctrl+s", "dismiss", "Close"), Binding("escape", "dismiss", "Close", show=False)]
+    BINDINGS = [
+        ("ctrl+s", "dismiss", "Close"),
+        Binding("escape", "dismiss", "Close", show=False),
+        *NAV_BINDINGS,
+    ]
     CSS = """
     FolderScreen { align: center middle; }
     OptionList { width: 70%; height: 70%; border: round $accent; }
@@ -67,17 +73,113 @@ class FolderScreen(ModalScreen):
         self.dismiss(Path(event.option.id))
 
 
-class DlsApp(App):
+class MetadataScreen(NavMixin, Screen):
+    """File metadata on its own screen: scroll with the usual keys, ctrl+f to search the text."""
+
+    BINDINGS = [
+        Binding("escape", "back", "Close"),
+        Binding("m", "back", "Close", priority=True),
+        Binding("ctrl+f", "search", "Search", priority=True),
+        *NAV_BINDINGS,
+    ]
+    CSS = """
+    #mscroll { height: 1fr; padding: 0 1; }
+    #msearch { display: none; dock: bottom; }
+    #msearch.open { display: block; }
+    """
+
+    def __init__(self, text: Text):
+        super().__init__()
+        self.base = text
+        self._matches: list[int] = []  # character offsets into the plain text
+        self._i = 0
+        self._searching = False
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="mscroll"):
+            yield Static(self.base, id="mtext", markup=False)
+        yield Input(id="msearch", placeholder="Search metadata (enter: next match)")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#mscroll").focus()
+        self.sub_title = "metadata"
+
+    def check_action(self, action: str, parameters) -> bool | None:
+        if action == "search":
+            return not self._searching
+        return True
+
+    def action_search(self) -> None:
+        self._searching = True
+        box = self.query_one("#msearch", Input)
+        box.value = ""
+        box.add_class("open")
+        box.focus()
+        self.refresh_bindings()
+
+    def action_back(self) -> None:
+        if self._searching:
+            self._searching = False
+            self.query_one("#msearch", Input).remove_class("open")
+            self.query_one("#mscroll").focus()
+            self.query_one("#mtext", Static).update(self.base)
+            self.sub_title = "metadata"
+            self.refresh_bindings()
+        else:
+            self.dismiss()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        q = event.value.lower()
+        plain = self.base.plain.lower()
+        self._matches = []
+        i = plain.find(q) if q else -1
+        while i != -1:
+            self._matches.append(i)
+            i = plain.find(q, i + len(q))
+        self._i = 0
+        self._show_match(len(q))
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if self._matches:
+            self._i = (self._i + 1) % len(self._matches)
+            self._show_match(len(event.value))
+
+    def _show_match(self, n: int) -> None:
+        shown = self.base.copy()
+        for k, start in enumerate(self._matches):
+            shown.stylize("black on yellow" if k != self._i else "bold black on orange1", start, start + n)
+        self.query_one("#mtext", Static).update(shown)
+        if not self._matches:
+            self.sub_title = "no match" if n else "metadata"
+            return
+        self.sub_title = f"match {self._i + 1}/{len(self._matches)}"
+        self._scroll_to(self._matches[self._i])
+
+    def _scroll_to(self, offset: int) -> None:
+        """Scroll so the line holding `offset` is visible, counting wrapped lines above it."""
+        width = max(self.query_one("#mtext", Static).size.width, 20)
+        row = self.base.plain.count("\n", 0, offset)
+        above = self.base.plain.split("\n")[:row]
+        y = sum(max(1, len(Text(ln).wrap(self.app.console, width))) for ln in above)
+        self.query_one("#mscroll").scroll_to(y=max(0, y - 3), animate=False)
+
+
+class DlsApp(NavMixin, App):
     BINDINGS = [
         ("q", "quit", "Quit"),
-        ("t", "table", "Stats table"),
+        ("s", "stats", "Stats"),
         ("ctrl+s", "folder", "Folder files"),
         ("f", "find", "Find variable"),
+        ("m", "metadata", "File metadata"),
         Binding("escape", "close_find", "Close"),
+        Binding("escape", "back_to_tree", "Back to tree"),
+        *NAV_BINDINGS,
     ]
     CSS = """
     Tree { width: 40%; }
-    #detail { width: 60%; padding: 0 1; overflow: auto; }
+    #detailbox { width: 60%; padding: 0 1; }
     #query { display: none; dock: bottom; }
     #query.open { display: block; }
     """
@@ -89,6 +191,7 @@ class DlsApp(App):
         self._stats: dict[int, str] = {}
         self._current: Node | None = None
         self._finding = False
+        self._counts: dict[int, tuple[int, int]] = {}
         self._hits: list[tuple[Node, ...]] = []
         self._hit_i = 0
         self._search_cache: dict[str, list[tuple[Node, ...]]] = {}
@@ -97,12 +200,14 @@ class DlsApp(App):
         yield Header()
         with Horizontal():
             yield Tree(self.root_node.name, data=self.root_node, id="tree")
-            yield Static("", id="detail", markup=False)
+            with VerticalScroll(id="detailbox"):
+                yield Static("", id="detail", markup=False)
         yield Input(id="query")
         yield Footer()
 
     def on_mount(self) -> None:
         tree = self.query_one(Tree)
+        tree.auto_expand = False
         self._fill(tree.root)
         tree.root.expand()
         tree.focus()
@@ -111,11 +216,13 @@ class DlsApp(App):
     def get_system_commands(self, screen):
         yield from super().get_system_commands(screen)
         yield SystemCommand("Folder files", "List data files next to the opened one", self.action_folder)
+        yield SystemCommand("File metadata", "Path, size and global attributes", self.action_metadata)
         yield SystemCommand("Find variable", "Jump to a variable by name", self.action_find)
-        yield SystemCommand("Stats table", "Statistics of the selected variable", self.action_table)
+        yield SystemCommand("Stats", "Statistics of the selected variable", self.action_stats)
 
     def _show(self, text: str) -> None:
         self.query_one("#detail", Static).update(text)
+        self.query_one("#detailbox").scroll_home(animate=False)
 
     def _fill(self, tnode) -> None:
         """Add children of a group node once, when it is first opened."""
@@ -132,10 +239,23 @@ class DlsApp(App):
 
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted) -> None:
         self._current = event.node.data
-        if self._current is not None:
+        if self._current is self.root_node:
+            self._show_summary()
+        elif self._current is not None:
             self._show(describe(self._current))
 
-    def action_table(self) -> None:
+    def _show_summary(self) -> None:
+        root = self.root_node
+        self._show(summary(root, self.path, self._counts.get(id(root))))
+        if id(root) not in self._counts:
+            self.run_worker(lambda: self._count(root), thread=True, group="counts", exclusive=True)
+
+    def _count(self, root: Node) -> None:
+        self._counts[id(root)] = count_nodes(root)
+        if root is self.root_node and self._current is root:
+            self.call_from_thread(self._show_summary)
+
+    def action_stats(self) -> None:
         node = self._current
         if node is None or node.is_group:
             self._show("Select a variable, then press t.")
@@ -155,6 +275,10 @@ class DlsApp(App):
         if node is self._current:  # user may have moved on
             self.call_from_thread(self._show, f"stats: {node.name}\n\n{text}")
 
+    def action_metadata(self) -> None:
+        if not isinstance(self.screen, MetadataScreen):
+            self.push_screen(MetadataScreen(metadata(self.root_node, self.path)))
+
     # --- folder browser --------------------------------------------------
 
     def action_folder(self) -> None:
@@ -173,6 +297,7 @@ class DlsApp(App):
             return
         self.root_node, self.path = root, chosen
         self._stats.clear()
+        self._counts.clear()
         self._search_cache.clear()
         self._hits = []
         self._current = None
@@ -199,11 +324,38 @@ class DlsApp(App):
 
     def check_action(self, action: str, parameters) -> bool | None:
         # while the find box is open the footer offers only esc
+        if action.startswith("nav"):
+            return True
+        if isinstance(self.screen, MetadataScreen):
+            return False  # the metadata screen shows only its own keys
         if action == "close_find":
             return self._finding
-        if self._finding and action in {"quit", "table", "folder", "find"}:
+        if action == "back_to_tree":
+            return not self._finding and self.query_one("#detailbox").has_focus
+        if self._finding and action in {"quit", "stats", "folder", "find", "metadata"}:
             return False
         return True
+
+    def action_back_to_tree(self) -> None:
+        self.query_one(Tree).focus()
+
+    def on_tree_node_selected(self, event: Tree.NodeSelected) -> None:
+        # enter on a variable or on the file name moves focus to the detail pane so it can be scrolled;
+        # enter on a subgroup toggles it (auto_expand is off, so the tree never toggles by itself)
+        node = event.node
+        if node.data is None:
+            return
+        if node.is_root or not node.data.is_group:
+            self.query_one("#detailbox").focus()
+        else:
+            node.toggle()
+
+    def on_tree_node_collapsed(self, event: Tree.NodeCollapsed) -> None:
+        if event.node.is_root:  # the file's top level stays open
+            event.node.expand()
+
+    def on_descendant_focus(self, event) -> None:
+        self.refresh_bindings()
 
     def action_close_find(self) -> None:
         if self._finding:

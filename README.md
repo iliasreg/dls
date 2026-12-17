@@ -7,8 +7,12 @@ Supported: NetCDF, HDF5, Parquet.
     pip install -e .
     dls file.nc
 
-Keys: arrows/enter to browse the tree, `t` stats table of the selected variable, `f` jump to a variable by name (enter: next match, esc: close), `ctrl+s` list the data files in the same folder (enter opens one, `ctrl+s` or esc closes), `q` quit. Also in the command palette (`ctrl+p`).
+Keys: arrows/enter to browse the tree, `s` stats of the selected variable, `f` jump to a variable by name (enter: next match, esc: close), `ctrl+s` list the data files in the same folder (enter opens one, `ctrl+s` or esc closes), `m` file metadata on its own screen (arrows, page up/down to scroll, `ctrl+f` to search the text, `m` or esc to close), `q` quit. Also in the command palette (`ctrl+p`).
 
 Shows groups, variables, dimensions, dtypes, attributes and a small data preview. Read-only.
 
 Large files: the tree loads group by group as you expand it, and stats stream through the data in chunks. Percentiles are exact up to 1M values, approximate from an even subsample beyond that (the table says so).
+
+The metadata screen shows keys in cyan. `enter` on a variable focuses the detail pane, where the arrow keys scroll; esc goes back to the tree.
+
+Fast navigation, nano style, on whichever pane has focus (tree, detail, metadata screen, folder list): `ctrl+y` / `ctrl+up` page up, `ctrl+v` / `ctrl+down` page down, `ctrl+home` / `alt+\` top, `ctrl+end` / `alt+/` bottom. Some terminals (Windows Terminal) take `ctrl+v` for paste, so `ctrl+down` is the fallback.
