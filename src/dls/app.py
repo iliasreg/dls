@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 from rich.text import Text
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
@@ -13,6 +14,7 @@ from textual.worker import get_current_worker
 
 from .files import count_nodes, human, metadata, siblings, summary
 from .filtering import parse as parse_filter
+from .filtering import resolve_col
 from .nav import NAV_BINDINGS, NavMixin
 from .readers import Node, read
 from .search import find
@@ -169,16 +171,85 @@ class MetadataScreen(NavMixin, Screen):
         self.query_one("#mscroll").scroll_to(y=max(0, y - 3), animate=False)
 
 
+class RowScreen(NavMixin, Screen):
+    """Every column of one row, with full values. [ and ] move to the previous or next row."""
+
+    BINDINGS = [
+        Binding("escape", "back", "Close"),
+        Binding("[", "move(-1)", "Prev row"),
+        Binding("]", "move(1)", "Next row"),
+        *NAV_BINDINGS,
+    ]
+    CSS = "#rtitle { height: 1; padding: 0 1; } #rscroll { padding: 0 1; }"
+
+    def __init__(self, view: ArrayView, display: int, name: str):
+        super().__init__()
+        self.view_, self.row, self.name_ = view, display, name
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static("", id="rtitle", markup=False)
+        with VerticalScroll(id="rscroll"):
+            yield Static("", id="rtext", markup=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.sub_title = self.name_
+        self.query_one("#rscroll").focus()
+        self._fill()
+
+    @staticmethod
+    def _value(v) -> str:
+        if v is None:
+            return "--"
+        if isinstance(v, (bytes, np.bytes_)):
+            v = v.decode(errors="replace")
+        s = str(v).replace("T", " ") if isinstance(v, np.datetime64) else str(v)
+        return s if len(s) <= 2000 else s[:2000] + f"... ({len(s):,} characters)"
+
+    def _fill(self) -> None:
+        view = self.view_
+        values = view.row_values(self.row)
+        labels = [view.col_label(c) for c in range(len(values))]
+        dtypes = view.col_dtypes or []
+        lw = max((len(x) for x in labels), default=1)
+        dw = max((len(d) for d in dtypes), default=0)
+        lines = []
+        for c, (label, v) in enumerate(zip(labels, values)):
+            dtype = f"  {dtypes[c]:<{dw}}" if dtypes and c < len(dtypes) else ""
+            lines.append(f"{label:<{lw}}{dtype}  {self._value(v)}")
+        if view.ncols > len(values):
+            lines.append(f"... {view.ncols - len(values):,} more columns not shown")
+        src = view.source_row(self.row)
+        self.query_one("#rtitle", Static).update(
+            f"{self.name_}   row {src:,}   ({self.row + 1:,} of {view.shown:,} shown)"
+        )
+        self.query_one("#rtext", Static).update("\n".join(lines))
+        self.query_one("#rscroll").scroll_home(animate=False)
+
+    def action_move(self, delta: int) -> None:
+        d = max(0, min(self.row + delta, self.view_.shown - 1))
+        if d != self.row:
+            self.row = d
+            self.view_._set_cursor(d)  # the table behind keeps the same row highlighted
+            self._fill()
+
+    def action_back(self) -> None:
+        self.dismiss()
+
+
 class DataScreen(NavMixin, Screen):
     """Table view of one variable.
 
-    Leading dimensions of N-D data are stepped with [ and ]; / filters rows, g and c jump."""
+    Leading dimensions of N-D data are stepped with [ and ]; / filters rows, o sorts, g and c jump,
+    enter opens the highlighted row."""
 
     BINDINGS = [
         Binding("escape", "back", "Close"),
         Binding("v", "back", "Close"),
         Binding("/", "ask('filter')", "Filter"),
-        Binding("x", "clear_filter", "Clear filter"),
+        Binding("o", "ask('sort')", "Sort"),
+        Binding("x", "reset", "Reset rows"),
         Binding("g", "ask('row')", "Go to row"),
         Binding("c", "ask('col')", "Go to column"),
         Binding("[", "step(-1)", "Prev slice"),
@@ -192,7 +263,8 @@ class DataScreen(NavMixin, Screen):
     #dinput.open { display: block; }
     """
     PROMPTS = {
-        "filter": "Filter rows: column > 5 and name contains abc (empty: clear)",
+        "filter": "Filter rows: column > 5 and name contains abc, date >= 2020-03 (empty: clear)",
+        "sort": "Sort by: column [desc], for example sst desc",
         "row": "Go to row number",
         "col": "Go to column name or number",
     }
@@ -202,11 +274,23 @@ class DataScreen(NavMixin, Screen):
         self.node = node
         self._mode = ""
         self._progress: float | None = None
+        self._doing = ""
 
     def compose(self) -> ComposeResult:
+        node = self.node
+        dtypes = [str(c.info.get("dtype", "")) for c in node.children] if node.is_group else None
+        all_types = " ".join(dtypes or [str(node.info.get("dtype", ""))]).lower()
+        wide = any(k in all_types for k in ("timestamp", "date", "time"))
+        view = ArrayView(
+            node.array_fn(),
+            node.info.get("dims"),
+            time=node.time_fn() if node.time_fn else None,
+            wide=wide,
+        )
+        view.col_dtypes = dtypes
         yield Header()
         yield Static("", id="dtitle", markup=False)
-        yield ArrayView(self.node.array_fn(), self.node.info.get("dims"))
+        yield view
         yield Input(id="dinput")
         yield Footer()
 
@@ -220,10 +304,23 @@ class DataScreen(NavMixin, Screen):
         dtype = self.node.info.get("dtype", "")
         text = f"{self.node.name}  {dtype}  {view.slice_label()}"
         if view.rows is not None:
-            text += f"   |   {view.shown:,} of {view.nrows:,} rows: {view.filter_text}"
+            if view.filter_text:
+                text += f"   |   {view.shown:,} of {view.nrows:,} rows: {view.filter_text}"
+            else:
+                text += f"   |   {view.shown:,} rows"
+            if view.sort_text:
+                text += f"   sorted by {view.sort_text}"
         if self._progress is not None:
-            text += f"   scanning {self._progress:.0%} (esc cancels)"
+            text += f"   {self._doing} {self._progress:.0%} (esc cancels)"
         self.query_one("#dtitle", Static).update(text)
+
+    def on_array_view_cursor_moved(self, event: ArrayView.CursorMoved) -> None:
+        view = self.query_one(ArrayView)
+        name = self.node.name
+        self.sub_title = f"{name}  row {view.source_row(event.display_row):,}" if view.shown else name
+
+    def on_array_view_row_selected(self, event: ArrayView.RowSelected) -> None:
+        self.app.push_screen(RowScreen(self.query_one(ArrayView), event.display_row, self.node.name))
 
     def check_action(self, action: str, parameters) -> bool | None:
         if self._mode:  # while typing, the footer offers only esc
@@ -232,7 +329,7 @@ class DataScreen(NavMixin, Screen):
         if action in {"step", "cycle"}:
             if not view.lead or (action == "cycle" and len(view.lead) < 2):
                 return False
-        if action == "clear_filter":
+        if action == "reset":
             return view.rows is not None
         return True
 
@@ -240,7 +337,7 @@ class DataScreen(NavMixin, Screen):
         if self._mode:
             self._close_input()
         elif self._progress is not None:
-            self.workers.cancel_group(self, "filter")
+            self.workers.cancel_group(self, "scan")
             self._progress = None
             self._title()
         else:
@@ -267,9 +364,10 @@ class DataScreen(NavMixin, Screen):
         try:
             if mode == "filter":
                 self._apply_filter(text)
+            elif mode == "sort":
+                self._apply_sort(text)
             elif mode == "row":
-                shown = view.jump_row(int(text))
-                self.notify(f"row {shown}")
+                self.notify(f"row {view.jump_row(int(text))}")
             elif mode == "col":
                 self.notify(f"column {view.jump_col(text)}")
         except ValueError as e:
@@ -277,38 +375,66 @@ class DataScreen(NavMixin, Screen):
 
     def _apply_filter(self, text: str) -> None:
         view = self.query_one(ArrayView)
-        self.workers.cancel_group(self, "filter")
+        self.workers.cancel_group(self, "scan")
         self._progress = None
         if not text:
-            view.set_rows(None, "")
+            view.set_rows(None, "", "")
             self._title()
             return
         conds = parse_filter(text, view.col_names, view.ncols)
-        self._progress = 0.0
+        self._start("filtering", lambda prog, stop: view.compute_filter(conds, prog, stop), text, "")
+
+    def _apply_sort(self, text: str) -> None:
+        if not text:
+            return
+        view = self.query_one(ArrayView)
+        words = text.rsplit(None, 1)
+        has_dir = len(words) == 2 and words[1].lower() in ("asc", "desc")
+        desc = has_dir and words[1].lower() == "desc"
+        name = words[0] if has_dir else text
+        col = resolve_col(name, view.col_names, view.ncols)
+        label = f"{view.col_label(col)}{' desc' if desc else ''}"
+        self.workers.cancel_group(self, "scan")
+        job = lambda prog, stop: view.compute_sort(col, desc, prog, stop)  # noqa: E731
+        self._start("sorting", job, view.filter_text, label)
+
+    def _start(self, doing: str, job, filter_text: str, sort_text: str) -> None:
+        view = self.query_one(ArrayView)
+        self._doing, self._progress = doing, 0.0
         self._title()
-        self.run_worker(lambda: self._scan(view, conds, text), thread=True, group="filter")
 
-    def _scan(self, view: ArrayView, conds, text: str) -> None:
-        worker = get_current_worker()
+        def run() -> None:
+            worker = get_current_worker()
 
-        def progress(frac: float) -> None:
-            self._progress = frac
-            self.app.call_from_thread(self._title)
+            def progress(frac: float) -> None:
+                self._progress = frac
+                self.app.call_from_thread(self._title)
 
-        rows = view.compute_filter(conds, progress, lambda: worker.is_cancelled)
-        if rows is not None:
-            self.app.call_from_thread(self._finish_filter, view, rows, text)
+            try:
+                rows = job(progress, lambda: worker.is_cancelled)
+            except Exception as e:  # a bad value or unreadable column: report it, keep the table as it was
+                self.app.call_from_thread(self._failed, e)
+                return
+            if rows is not None:
+                self.app.call_from_thread(self._finish, view, rows, filter_text, sort_text)
 
-    def _finish_filter(self, view: ArrayView, rows, text: str) -> None:
+        self.run_worker(run, thread=True, group="scan")
+
+    def _failed(self, error: Exception) -> None:
         self._progress = None
-        view.set_rows(rows, text)
+        self._title()
+        self.notify(str(error), severity="error")
+
+    def _finish(self, view: ArrayView, rows, filter_text: str, sort_text: str) -> None:
+        self._progress = None
+        view.set_rows(rows, filter_text, sort_text)
         self._title()
         self.refresh_bindings()
-        if len(rows) >= MAX_MATCHES:
+        if self._doing == "filtering" and len(rows) >= MAX_MATCHES:
             self.notify(f"showing the first {MAX_MATCHES:,} matches", severity="warning")
 
-    def action_clear_filter(self) -> None:
-        self.query_one(ArrayView).set_rows(None, "")
+    def action_reset(self) -> None:
+        self.query_one(ArrayView).set_rows(None, "", "")
         self._title()
         self.refresh_bindings()
 
@@ -493,7 +619,7 @@ class DlsApp(NavMixin, App):
         # while the find box is open the footer offers only esc
         if action.startswith("nav"):
             return True
-        if isinstance(self.screen, (MetadataScreen, DataScreen)):
+        if isinstance(self.screen, (MetadataScreen, DataScreen, RowScreen)):
             return False  # these screens show only their own keys
         if action == "view":
             node = self._current

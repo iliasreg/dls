@@ -1,6 +1,7 @@
 """Row filters for the table view: `column op value`, joined with `and`."""
 from __future__ import annotations
 
+import datetime as _dt
 import re
 from dataclasses import dataclass
 
@@ -55,6 +56,54 @@ def parse(text: str, names: list[str] | None, ncols: int) -> list[Cond]:
     return conds
 
 
+_DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2}([ T]\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?)?)?)?$")
+
+
+def parse_date(raw: str):
+    """(start, end) of the period a typed date stands for, or None: 2020 is a year, 2020-03 a month,
+    2020-03-05 a day, 2020-03-05 12:30 a minute."""
+    raw = raw.strip()
+    if not _DATE.match(raw):
+        return None
+    try:
+        lo = np.datetime64(raw.replace(" ", "T"))
+    except ValueError:
+        return None
+    unit = np.datetime_data(lo.dtype)[0]
+    return lo, lo + np.timedelta64(1, unit)
+
+
+def is_datetime_like(values) -> bool:
+    data = np.ma.getdata(np.ma.asarray(values))
+    if data.dtype.kind == "M":
+        return True
+    if data.dtype == object:
+        for v in data:
+            if v is not None:
+                return isinstance(v, _dt.date)
+    return False
+
+
+def as_datetime64(values) -> np.ndarray:
+    """Dates as datetime64[us]; masked, missing and unreadable entries become NaT."""
+    a = np.ma.asarray(values)
+    data = np.ma.getdata(a)
+    if data.dtype.kind == "M":
+        out = data.astype("datetime64[us]")
+    else:
+        def one(v):
+            if v is None:
+                return np.datetime64("NaT", "us")
+            if getattr(v, "tzinfo", None) is not None:
+                v = v.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+            return np.datetime64(v, "us")
+
+        out = np.array([one(v) for v in data], dtype="datetime64[us]")
+    out = out.copy()
+    out[np.ma.getmaskarray(a)] = np.datetime64("NaT", "us")
+    return out
+
+
 def _null_mask(values) -> np.ndarray:
     a = np.ma.asarray(values)
     mask = np.ma.getmaskarray(a).copy()
@@ -63,6 +112,8 @@ def _null_mask(values) -> np.ndarray:
         mask |= np.array([v is None or (isinstance(v, float) and v != v) for v in data], dtype=bool)
     elif data.dtype.kind == "f":
         mask |= np.isnan(data)
+    elif data.dtype.kind == "M":
+        mask |= np.isnat(data)
     return mask
 
 
@@ -78,13 +129,48 @@ def _text(v) -> str:
     return v.decode(errors="replace") if isinstance(v, bytes) else str(v)
 
 
-def match(values, cond: Cond) -> np.ndarray:
-    """Boolean mask over `values` (a 1D array, possibly masked or holding None)."""
+def _period(v, op: str, lo, hi) -> np.ndarray:
+    """Compare v with the period [lo, hi). `> d` means after the whole period, `<= d` up to its end."""
+    with np.errstate(invalid="ignore"):
+        return {
+            "==": (v >= lo) & (v < hi), "!=": ~((v >= lo) & (v < hi)),
+            ">": v >= hi, ">=": v >= lo, "<": v < lo, "<=": v < hi,
+        }[op]
+
+
+def _time_bounds(lo, hi, time):
+    """The period as numbers in the units of a NetCDF time variable."""
+    import netCDF4
+
+    units, calendar = time
+    conv = lambda d: netCDF4.date2num(d.astype("datetime64[us]").item(), units, calendar or "standard")  # noqa: E731
+    return float(conv(lo)), float(conv(hi))
+
+
+def match(values, cond: Cond, time=None) -> np.ndarray:
+    """Boolean mask over `values` (a 1D array, possibly masked or holding None).
+
+    `time` is (units, calendar) when the values are numbers counting from a date, as in NetCDF."""
     null = _null_mask(values)
     if cond.op == "isnull":
         return null
     if cond.op == "notnull":
         return ~null
+    dated = time is not None or is_datetime_like(values)
+    if dated and cond.op != "contains":
+        period = parse_date(cond.raw)
+        if period is None:
+            raise ValueError(
+                f"cannot read the date '{cond.raw}'; use 2020, 2020-03, 2020-03-05 or 2020-03-05 12:30"
+            )
+        lo, hi = period
+        if time is not None:
+            f = _to_float(values)
+            if f is None:
+                raise ValueError("this column is not numeric time")
+            nlo, nhi = _time_bounds(lo, hi, time)
+            return _period(f, cond.op, nlo, nhi) & ~null
+        return _period(as_datetime64(values), cond.op, lo, hi) & ~null
     f = None
     try:
         rhs = float(cond.raw)
@@ -110,3 +196,27 @@ def match(values, cond: Cond) -> np.ndarray:
         }
         res = [ops[cond.op](t) for t in text]
     return np.array(res, dtype=bool) & ~null
+
+
+def sort_key(values, kind: str | None = None):
+    """(key array, null mask, kind) for ordering. `kind` fixes the key type chosen on the first chunk."""
+    null = _null_mask(values)
+    if kind in (None, "date") and is_datetime_like(values):
+        return as_datetime64(values).astype("int64"), null, "date"
+    if kind in (None, "num"):
+        f = _to_float(values)
+        if f is not None:
+            return np.where(null, 0.0, f), null, "num"
+    data = np.ma.getdata(np.ma.asarray(values))
+    return np.array(["" if n else _text(v) for v, n in zip(data, null)], dtype=object), null, "text"
+
+
+def order(keys: np.ndarray, null: np.ndarray, descending: bool) -> np.ndarray:
+    """Positions that sort the keys, missing values always last, ties in original order."""
+    good = np.flatnonzero(~null)
+    if descending:
+        rev = good[::-1]
+        idx = rev[np.argsort(keys[rev], kind="stable")][::-1]
+    else:
+        idx = good[np.argsort(keys[good], kind="stable")]
+    return np.concatenate([idx, np.flatnonzero(null)])

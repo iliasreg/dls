@@ -29,7 +29,7 @@ The tree on the left lists groups, variables and columns with their dtype and sh
 
 ![Table view of a variable](docs/table.png)
 
-In the table view, `/` filters rows (for example `id > 100 and name contains ab`), `g` jumps to a row and `c` to a column.
+In the table view, the arrows move a highlighted row and `enter` opens a page with every column of that row. `/` filters rows (`id > 100 and name contains ab`, or by date: `time >= 2020-03 and time < 2020-04`), `o` sorts by a column (`sst desc`), `g` jumps to a row and `c` to a column. NetCDF time variables are shown and filtered as dates.
 
 ## Development
 
