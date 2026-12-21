@@ -29,6 +29,8 @@ The tree on the left lists groups, variables and columns with their dtype and sh
 
 ![Table view of a variable](docs/table.png)
 
+In the table view, `/` filters rows (for example `id > 100 and name contains ab`), `g` jumps to a row and `c` to a column.
+
 ## Development
 
 ```

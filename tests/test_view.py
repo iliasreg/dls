@@ -23,7 +23,7 @@ def cube(tmp_path):
 
 
 def line(view, y):
-    return view.render_line(y).text
+    return view.render_line(y).text.replace("│", " ")
 
 
 def test_cube_slices_and_masks(tmp_path):
