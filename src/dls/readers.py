@@ -22,6 +22,7 @@ class Node:
     preview_fn: Callable[[], str] | None = None
     chunks_fn: Callable[[], Iterator[np.ndarray]] | None = None
     array_fn: Callable[[], object] | None = None  # array-like: .shape and numpy-style slicing
+    time_fn: Callable[[], tuple[str, str | None] | None] | None = None  # (units, calendar) of NetCDF time
     _children: list["Node"] | None = None
     _attrs: dict | None = None
 
@@ -67,6 +68,15 @@ def _slab_chunks(var) -> Iterator[np.ndarray]:
         yield var[i : i + step]
 
 
+def _time_units(v) -> tuple[str, str | None] | None:
+    """('days since 2020-01-01', calendar) for a NetCDF variable that counts time from a date."""
+    units = getattr(v, "units", None)
+    if isinstance(units, str) and " since " in units:
+        cal = getattr(v, "calendar", None)
+        return units, cal if isinstance(cal, str) else None
+    return None
+
+
 def read_netcdf(path: Path) -> Node:
     import netCDF4
 
@@ -85,6 +95,7 @@ def read_netcdf(path: Path) -> Node:
                         preview_fn=lambda v=v: _fmt(_head(v)),
                         chunks_fn=lambda v=v: _slab_chunks(v),
                         array_fn=lambda v=v: v,
+                        time_fn=lambda v=v: _time_units(v),
                     )
                 )
             out += [group(sub, n) for n, sub in g.groups.items()]
