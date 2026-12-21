@@ -9,13 +9,15 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Footer, Header, Input, OptionList, Static, Tree
 from textual.widgets.option_list import Option
+from textual.worker import get_current_worker
 
 from .files import count_nodes, human, metadata, siblings, summary
+from .filtering import parse as parse_filter
 from .nav import NAV_BINDINGS, NavMixin
 from .readers import Node, read
 from .search import find
 from .stats import compute, format_table
-from .view import ArrayView
+from .view import MAX_MATCHES, ArrayView
 
 
 def describe(node: Node) -> str:
@@ -168,26 +170,44 @@ class MetadataScreen(NavMixin, Screen):
 
 
 class DataScreen(NavMixin, Screen):
-    """Table view of one variable. Leading dimensions of N-D data are stepped with [ and ]."""
+    """Table view of one variable.
+
+    Leading dimensions of N-D data are stepped with [ and ]; / filters rows, g and c jump."""
 
     BINDINGS = [
         Binding("escape", "back", "Close"),
         Binding("v", "back", "Close"),
+        Binding("/", "ask('filter')", "Filter"),
+        Binding("x", "clear_filter", "Clear filter"),
+        Binding("g", "ask('row')", "Go to row"),
+        Binding("c", "ask('col')", "Go to column"),
         Binding("[", "step(-1)", "Prev slice"),
         Binding("]", "step(1)", "Next slice"),
         Binding("d", "cycle", "Switch dim"),
         *NAV_BINDINGS,
     ]
-    CSS = "#dtitle { height: 1; padding: 0 1; }"
+    CSS = """
+    #dtitle { height: 1; padding: 0 1; }
+    #dinput { display: none; dock: bottom; }
+    #dinput.open { display: block; }
+    """
+    PROMPTS = {
+        "filter": "Filter rows: column > 5 and name contains abc (empty: clear)",
+        "row": "Go to row number",
+        "col": "Go to column name or number",
+    }
 
     def __init__(self, node: Node):
         super().__init__()
         self.node = node
+        self._mode = ""
+        self._progress: float | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static("", id="dtitle", markup=False)
         yield ArrayView(self.node.array_fn(), self.node.info.get("dims"))
+        yield Input(id="dinput")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -198,21 +218,104 @@ class DataScreen(NavMixin, Screen):
     def _title(self) -> None:
         view = self.query_one(ArrayView)
         dtype = self.node.info.get("dtype", "")
-        self.query_one("#dtitle", Static).update(f"{self.node.name}  {dtype}  {view.slice_label()}")
+        text = f"{self.node.name}  {dtype}  {view.slice_label()}"
+        if view.rows is not None:
+            text += f"   |   {view.shown:,} of {view.nrows:,} rows: {view.filter_text}"
+        if self._progress is not None:
+            text += f"   scanning {self._progress:.0%} (esc cancels)"
+        self.query_one("#dtitle", Static).update(text)
 
     def check_action(self, action: str, parameters) -> bool | None:
+        if self._mode:  # while typing, the footer offers only esc
+            return action == "back"
+        view = self.query_one(ArrayView)
         if action in {"step", "cycle"}:
-            view = self.query_one(ArrayView)
             if not view.lead or (action == "cycle" and len(view.lead) < 2):
                 return False
+        if action == "clear_filter":
+            return view.rows is not None
         return True
 
     def action_back(self) -> None:
-        self.dismiss()
+        if self._mode:
+            self._close_input()
+        elif self._progress is not None:
+            self.workers.cancel_group(self, "filter")
+            self._progress = None
+            self._title()
+        else:
+            self.dismiss()
+
+    def action_ask(self, mode: str) -> None:
+        self._mode = mode
+        box = self.query_one("#dinput", Input)
+        box.placeholder = self.PROMPTS[mode]
+        box.value = self.query_one(ArrayView).filter_text if mode == "filter" else ""
+        box.add_class("open")
+        box.focus()
+        self.refresh_bindings()
+
+    def _close_input(self) -> None:
+        self._mode = ""
+        self.query_one("#dinput", Input).remove_class("open")
+        self.query_one(ArrayView).focus()
+        self.refresh_bindings()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        mode, text, view = self._mode, event.value.strip(), self.query_one(ArrayView)
+        self._close_input()
+        try:
+            if mode == "filter":
+                self._apply_filter(text)
+            elif mode == "row":
+                shown = view.jump_row(int(text))
+                self.notify(f"row {shown}")
+            elif mode == "col":
+                self.notify(f"column {view.jump_col(text)}")
+        except ValueError as e:
+            self.notify(str(e), severity="error")
+
+    def _apply_filter(self, text: str) -> None:
+        view = self.query_one(ArrayView)
+        self.workers.cancel_group(self, "filter")
+        self._progress = None
+        if not text:
+            view.set_rows(None, "")
+            self._title()
+            return
+        conds = parse_filter(text, view.col_names, view.ncols)
+        self._progress = 0.0
+        self._title()
+        self.run_worker(lambda: self._scan(view, conds, text), thread=True, group="filter")
+
+    def _scan(self, view: ArrayView, conds, text: str) -> None:
+        worker = get_current_worker()
+
+        def progress(frac: float) -> None:
+            self._progress = frac
+            self.app.call_from_thread(self._title)
+
+        rows = view.compute_filter(conds, progress, lambda: worker.is_cancelled)
+        if rows is not None:
+            self.app.call_from_thread(self._finish_filter, view, rows, text)
+
+    def _finish_filter(self, view: ArrayView, rows, text: str) -> None:
+        self._progress = None
+        view.set_rows(rows, text)
+        self._title()
+        self.refresh_bindings()
+        if len(rows) >= MAX_MATCHES:
+            self.notify(f"showing the first {MAX_MATCHES:,} matches", severity="warning")
+
+    def action_clear_filter(self) -> None:
+        self.query_one(ArrayView).set_rows(None, "")
+        self._title()
+        self.refresh_bindings()
 
     def action_step(self, delta: int) -> None:
         self.query_one(ArrayView).step(delta)
         self._title()
+        self.refresh_bindings()
 
     def action_cycle(self) -> None:
         self.query_one(ArrayView).cycle()

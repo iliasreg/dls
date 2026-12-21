@@ -135,6 +135,7 @@ class ColumnArray:
         md = pf.metadata
         self.shape = (md.num_rows,)
         self.ndim = 1
+        self.col_names = [name]
         self._starts = np.cumsum([0] + [md.row_group(i).num_rows for i in range(md.num_row_groups)])
         self._cache: tuple[int, np.ndarray] | None = None
 
