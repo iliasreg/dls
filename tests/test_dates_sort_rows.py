@@ -294,3 +294,30 @@ def test_highlighted_row_has_no_gaps(tmp_path):
             assert len(bgs) == 1
 
     asyncio.run(go())
+
+
+def test_row_text_uses_two_cyans():
+    import datetime
+
+    from dls.app import row_text
+
+    vals = [1.5, "abc", None, datetime.datetime(2020, 1, 2, 3, 4, 5), np.datetime64("2020-01-02T03:04")]
+    t = row_text(["a", "b", "c", "d", "e"], ["double", "string", "string", "timestamp", "ts"], vals)
+    assert t.plain.splitlines()[0].split() == ["a", "double", "1.5"]
+    assert "--" in t.plain and "2020-01-02 03:04:05" in t.plain and "2020-01-02 03:04\n" in t.plain
+    assert {str(sp.style) for sp in t.spans} == {"cyan", "dark_cyan"}
+
+
+def test_row_page_shows_all_columns(tmp_path):
+    p = make_pq(tmp_path)
+
+    async def go():
+        app = DlsApp(read(p), p)
+        async with app.run_test(size=(110, 30)) as pilot:
+            await pilot.press("v", "enter")
+            await pilot.pause()
+            assert isinstance(app.screen, RowScreen)
+            content = app.screen.query_one("#rtext").render()
+            assert "2020-01-01 00:00:00" in str(content) and len(content.spans) == 6
+
+    asyncio.run(go())

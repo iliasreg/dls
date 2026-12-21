@@ -171,6 +171,31 @@ class MetadataScreen(NavMixin, Screen):
         self.query_one("#mscroll").scroll_to(y=max(0, y - 3), animate=False)
 
 
+def row_text(
+    labels: list[str], dtypes: list[str], values: list, extra: str = "", dated: bool = False
+) -> Text:
+    """One line per column: name in cyan, dtype in a darker cyan, value as plain text."""
+    lw = max((len(x) for x in labels), default=1)
+    dw = max((len(d) for d in dtypes), default=0)
+    out = Text()
+    for c, (label, v) in enumerate(zip(labels, values)):
+        out.append(f"{label:<{lw}}", style="cyan")
+        if dtypes and c < len(dtypes):
+            out.append(f"  {dtypes[c]:<{dw}}", style="dark_cyan")
+        if v is None:
+            shown = "--"
+        else:
+            if isinstance(v, (bytes, np.bytes_)):
+                v = v.decode(errors="replace")
+            shown = str(v).replace("T", " ") if isinstance(v, np.datetime64) else str(v)
+            if len(shown) > 2000:
+                shown = shown[:2000] + f"... ({len(shown):,} characters)"
+        out.append(f"  {shown}\n")
+    if extra:
+        out.append(extra)
+    return out
+
+
 class RowScreen(NavMixin, Screen):
     """Every column of one row, with full values. [ and ] move to the previous or next row."""
 
@@ -198,33 +223,17 @@ class RowScreen(NavMixin, Screen):
         self.query_one("#rscroll").focus()
         self._fill()
 
-    @staticmethod
-    def _value(v) -> str:
-        if v is None:
-            return "--"
-        if isinstance(v, (bytes, np.bytes_)):
-            v = v.decode(errors="replace")
-        s = str(v).replace("T", " ") if isinstance(v, np.datetime64) else str(v)
-        return s if len(s) <= 2000 else s[:2000] + f"... ({len(s):,} characters)"
-
     def _fill(self) -> None:
         view = self.view_
         values = view.row_values(self.row)
         labels = [view.col_label(c) for c in range(len(values))]
-        dtypes = view.col_dtypes or []
-        lw = max((len(x) for x in labels), default=1)
-        dw = max((len(d) for d in dtypes), default=0)
-        lines = []
-        for c, (label, v) in enumerate(zip(labels, values)):
-            dtype = f"  {dtypes[c]:<{dw}}" if dtypes and c < len(dtypes) else ""
-            lines.append(f"{label:<{lw}}{dtype}  {self._value(v)}")
-        if view.ncols > len(values):
-            lines.append(f"... {view.ncols - len(values):,} more columns not shown")
+        extra = f"... {view.ncols - len(values):,} more columns not shown" if view.ncols > len(values) else ""
+        text = row_text(labels, view.col_dtypes or [], values, extra, dated=view.time is not None)
         src = view.source_row(self.row)
         self.query_one("#rtitle", Static).update(
             f"{self.name_}   row {src:,}   ({self.row + 1:,} of {view.shown:,} shown)"
         )
-        self.query_one("#rtext", Static).update("\n".join(lines))
+        self.query_one("#rtext", Static).update(text)
         self.query_one("#rscroll").scroll_home(animate=False)
 
     def action_move(self, delta: int) -> None:
